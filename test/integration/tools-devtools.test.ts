@@ -202,6 +202,32 @@ test("chrome_storage cookies, localStorage, sessionStorage and site clear", asyn
 	assert.match((await pi.callTool("chrome_storage", { store: "cookies", action: "list" })).text, /^No cookies/);
 });
 
+test("chrome_storage site clear removes this site's cookies and leaves other sites signed in", async () => {
+	// Chrome resolves *.localhost to loopback, so the fixture server answers www.app.localhost too.
+	const siteUrl = fixtures.url.replace("127.0.0.1", "www.app.localhost");
+	const port = new URL(fixtures.url).port;
+	await pi.callTool("chrome_navigate", { url: `${siteUrl}/index.html` });
+	const setCookie = (name: string, domain: string, path = "/") => pi.callTool("chrome_storage", { store: "cookies", action: "set", name, value: "1", domain, path });
+	await setCookie("own", "www.app.localhost");
+	await setCookie("deep", "www.app.localhost", "/deep");
+	await setCookie("parent", ".app.localhost");
+	await setCookie("sibling", "admin.app.localhost");
+	await setCookie("elsewhere", "127.0.0.1");
+	const cookieNames = async (url: string) => {
+		const listed = (await pi.callTool("chrome_storage", { store: "cookies", action: "list", url })).text;
+		return listed.startsWith("No cookies") ? [] : listed.split("\n").map((line) => line.split("=")[0]).sort();
+	};
+	assert.deepEqual(await cookieNames(`${siteUrl}/deep/page`), ["deep", "own", "parent"]);
+
+	await pi.callTool("chrome_storage", { store: "site", action: "clear" });
+
+	assert.deepEqual(await cookieNames(`${siteUrl}/deep/page`), [], "the site's own, path-scoped and parent-domain cookies are gone");
+	assert.deepEqual(await cookieNames(`http://admin.app.localhost:${port}/`), ["sibling"], "a sibling subdomain keeps its cookies");
+	assert.deepEqual(await cookieNames(`${fixtures.url}/`), ["elsewhere"], "another site keeps its cookies");
+	await pi.callTool("chrome_storage", { store: "cookies", action: "clear", url: `http://admin.app.localhost:${port}/` });
+	await pi.callTool("chrome_storage", { store: "cookies", action: "clear", url: `${fixtures.url}/` });
+});
+
 test("chrome_frames lists frames with process info; chrome_performance and chrome_pdf produce output", async () => {
 	await pi.callTool("chrome_navigate", { url: `${fixtures.url}/frames.html` });
 	await pi.callTool("chrome_wait", { timeMs: 800 });

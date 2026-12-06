@@ -247,7 +247,7 @@ export function registerDevtoolsTools(pi: ExtensionAPI, services: ToolServices, 
 		name: "chrome_storage",
 		label: "Chrome storage",
 		description:
-			"Read or change storage for the current tab's site: cookies (list/get for the current or a given url; set name/value with domain, path, expires, httpOnly, secure, sameSite; delete by name; clear), localStorage and sessionStorage (list/get/set/remove/clear), and store=site action=clear (cookies, storage, cache, service workers: a clean logged-out state). httpOnly cookies, credential-named keys and JWT-shaped values are redacted; reveal: true shows them.",
+			"Read or change storage for the current tab's site: cookies (list/get for the current or a given url; set name/value with domain, path, expires, httpOnly, secure, sameSite; delete by name; clear), localStorage and sessionStorage (list/get/set/remove/clear), and store=site action=clear (this site's cookies, including parent-domain ones, storage, cache and service workers: a clean logged-out state; other sites stay signed in). httpOnly cookies, credential-named keys and JWT-shaped values are redacted; reveal: true shows them.",
 		promptSnippet: "Inspect or reset cookies, localStorage, sessionStorage and site data for the current Chrome tab",
 		parameters: Type.Object({
 			store: StringEnum(["cookies", "localStorage", "sessionStorage", "site"] as const),
@@ -270,11 +270,15 @@ export function registerDevtoolsTools(pi: ExtensionAPI, services: ToolServices, 
 			if (params.store === "site") {
 				if (params.action !== "clear") throw new Error("store site supports only action clear.");
 				const origin = new URL(pageUrl).origin;
+				// clearDataForOrigin removes the host's own cookies but keeps parent-domain ones (a session
+				// cookie on .example.com seen by app.example.com), so delete the ones this page receives too.
+				// Never clear the whole cookie jar: that signs the user out of every other site in the profile.
+				const { cookies } = await session.send("Network.getCookies", { urls: [pageUrl] });
+				for (const cookie of cookies) await session.send("Network.deleteCookies", { name: cookie.name, domain: cookie.domain, path: cookie.path });
 				await session.send("Storage.clearDataForOrigin", { origin, storageTypes: "all" });
-				await session.send("Network.clearBrowserCookies").catch(() => {});
 				// "all" does not include per-tab sessionStorage.
 				await session.evaluate("sessionStorage.clear(); localStorage.clear(); 'ok'").catch(() => {});
-				return { text: `Cleared cookies, storage, cache and service workers for ${origin} (and all cookies). Reload to see the logged-out state.` };
+				return { text: `Cleared cookies, storage, cache and service workers for ${origin}, including its parent-domain cookies. Other sites keep theirs. Reload to see the logged-out state.` };
 			}
 			if (params.store === "cookies") {
 				switch (params.action) {
